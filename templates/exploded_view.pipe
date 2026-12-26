@@ -1,0 +1,7 @@
+# Reusable template: parametric axial exploded assembly
+explode = 0.0
+base = cyl(0.03, 0.012, z0=0) | mat("steel")
+spacer = pipe(0.022, 0.012, 0.022, z0=0.012) | move(0, 0, explode*0.5) | mat("brass")
+cap = pipe(0.032, 0.012, 0.010, z0=0.034) | move(0, 0, explode*1.0) | mat("paint", color=(0.18,0.48,0.82), roughness=0.4)
+pin = cyl(0.010, 0.052, z0=0.002) | move(0, 0, explode*1.45) | mat("chrome")
+camera((0.14, -0.16, 0.11 + explode*0.6), (0, 0, 0.025 + explode*0.55), fov=38)

@@ -1,0 +1,9 @@
+# Reusable template: 90-degree cutaway cylinder exposing inner bore
+cut_on = 1
+_body = pipe(0.04, 0.022, 0.05, z0=0) | add(pipe(0.028, 0.014, 0.025, z0=0.05))
+_quad = box(0.06, 0.06, 0.10, z0=-0.01) | move(0.03, -0.03, 0)
+_cut = _body | cut(_quad)
+_sel = _cut if cut_on else _body
+part = _sel | mat("paint", color=(0.24,0.52,0.78), roughness=0.38)
+core = cyl(0.011, 0.06, z0=0.005) | mat("brass")
+camera((0.13, -0.14, 0.11), (0, 0, 0.035), fov=38)

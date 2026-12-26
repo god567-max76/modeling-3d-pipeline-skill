@@ -1,0 +1,22 @@
+# Machine-local cached readiness stamp (generated once per host by bootstrap_env.py)
+scripts/.env_ready.json
+
+# Python caches & temporary outputs
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.build_cache.json
+*.tmp
+*.log
+*.blend1
+
+# Local demo/test artifacts
+out/
+dist/
+*.egg-info/
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini

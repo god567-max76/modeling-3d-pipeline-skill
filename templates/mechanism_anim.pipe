@@ -1,0 +1,14 @@
+# Reusable template: inline slider-crank mechanism animation
+r = 0.03
+L = 0.085
+render(frames=24, fps=12)
+_ang = 2 * pi * t / 2.0
+_px = r * cos(_ang)
+_pz = r * sin(_ang)
+_sx = _px + sqrt(L*L - _pz*_pz)
+rail = box(0.18, 0.018, 0.008, z0=-0.016) | move(0.055, 0, 0) | mat("aluminum")
+crank = box(r, 0.010, 0.008) | move(r/2, 0, 0) | rot(0, -degrees(_ang), 0) | move(0, -0.012, 0) | mat("paint", color=(0.88,0.28,0.16), roughness=0.35)
+_rod_ang = -degrees(asin(-_pz / L))
+rod = box(L, 0.008, 0.007) | move(L/2, 0, 0) | rot(0, _rod_ang, 0) | move(_px, 0, _pz) | mat("brass")
+slider = box(0.028, 0.022, 0.020) | move(_sx, 0, 0) | mat("paint", color=(0.18,0.52,0.85), roughness=0.38)
+camera((0.06, -0.28, 0.08), (0.055, 0, 0), fov=35)

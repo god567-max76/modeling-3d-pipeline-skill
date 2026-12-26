@@ -1,0 +1,15 @@
+# Reusable template: NaCl FCC unit cell ball-and-stick
+a = 0.28
+_h = a / 2
+_cl_pts = [(x*_h, y*_h, z*_h) for x in (-1,0,1) for y in (-1,0,1) for z in (-1,0,1) if (x+y+z+3)%2==0]
+_na_pts = [(x*_h, y*_h, z*_h) for x in (-1,0,1) for y in (-1,0,1) for z in (-1,0,1) if (x+y+z+3)%2==1]
+cl_ions = sphere(0.036, at=_cl_pts) | mat("paint", color=(0.18,0.78,0.28), roughness=0.35)
+na_ions = sphere(0.022, at=_na_pts) | mat("paint", color=(0.55,0.30,0.88), roughness=0.35)
+_bar_x = box(a, 0.007, 0.007)
+_bar_y = box(0.007, a, 0.007)
+_bar_z = box(0.007, 0.007, a)
+bonds = _bar_x | move(0,-_h,-_h) | add(_bar_x, at=[(0,0,-_h),(0,_h,-_h),(0,-_h,0),(0,0,0),(0,_h,0),(0,-_h,_h),(0,0,_h),(0,_h,_h)])
+ | add(_bar_y, at=[(-_h,0,-_h),(0,0,-_h),(_h,0,-_h),(-_h,0,0),(0,0,0),(_h,0,0),(-_h,0,_h),(0,0,_h),(_h,0,_h)])
+ | add(_bar_z, at=[(-_h,-_h,0),(0,-_h,0),(_h,-_h,0),(-_h,0,0),(0,0,0),(_h,0,0),(-_h,_h,0),(0,_h,0),(_h,_h,0)])
+ | mat("aluminum")
+camera((0.46, -0.52, 0.38), (0, 0, 0), fov=38)

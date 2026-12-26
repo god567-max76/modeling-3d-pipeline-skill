@@ -1,0 +1,11 @@
+# Reusable template: architectural whitebox floorplan (cutaway roof)
+w = 3.0
+d = 2.5
+h = 1.6
+t = 0.15
+floor = box(w, d, 0.04, z0=-0.04) | mat("paint", color=(0.88,0.88,0.86), roughness=0.8)
+wall_back = box(w, t, h, z0=0) | move(0, d/2 - t/2, 0) | mat("paint", color=(0.95,0.95,0.94), roughness=0.85)
+wall_left = box(t, d, h, z0=0) | move(-w/2 + t/2, 0, 0) | mat("paint", color=(0.95,0.95,0.94), roughness=0.85)
+desk = box(1.2, 0.6, 0.75, z0=0) | move(-0.6, 0.75, 0) | mat("paint", color=(0.76,0.82,0.90), roughness=0.6)
+chair_zone = box(0.55, 0.60, 0.02, z0=0) | move(-0.6, 0.12, 0) | mat("paint", color=(0.95,0.75,0.45), roughness=0.7)
+camera((2.6, -2.8, 3.2), (0, 0, 0.4), fov=38)

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "unified-cad": {
+      "command": "~/.local/share/modeling-3d-cad/.venv/Scripts/python.exe",
+      "args": [
+        "~/.gemini/config/skills/modeling-3d-pipeline/mcp/unified_cad_mcp.py"
+      ],
+      "env": {
+        "PYTHONUTF8": "1"
+      },
+      "_note": "Windows users: expand ~ to %USERPROFILE%. macOS/Linux users: change command to ~/.local/share/modeling-3d-cad/.venv/bin/python. Exact paths are also written to scripts/.env_ready.json after running python scripts/bootstrap_env.py --auto."
+    }
+  }
+}

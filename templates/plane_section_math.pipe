@@ -1,0 +1,11 @@
+# Reusable template: cube sliced diagonally to show regular hexagon cross-section
+a = 0.08
+spread = 0.0
+render(frames=1, fps=12)
+_cube = box(a, a, a)
+_plane = box(a*2.2, a*2.2, 0.0025) | rot(54.7356, 0, 45)
+hex_section = (_cube * _plane) | mat("paint", color=(0.95,0.32,0.12), roughness=0.35)
+shell_cube = _cube | cut(_plane) | mat("glass")
+_mids = [(a/2,0,a/2),(0,a/2,a/2),(-a/2,a/2,0),(-a/2,0,-a/2),(0,-a/2,-a/2),(a/2,-a/2,0)]
+mid_pts = sphere(0.0045, at=_mids) | mat("paint", color=(0.12,0.45,0.95), roughness=0.3)
+camera((0.20*cos(0.4+2*pi*t/2), -0.20*sin(0.4+2*pi*t/2), 0.15), (0,0,0), fov=38)
