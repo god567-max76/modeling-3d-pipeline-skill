@@ -16,7 +16,9 @@ import hashlib
 import json
 import math
 import os
+import runpy
 import sys
+import tempfile
 import time
 
 import bpy
@@ -28,6 +30,8 @@ if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import blender_hip_render_kit as kit
 import blender_pbr_bake_glb as glb_kit
+import blender_geom_kit as geom_kit
+import pbr_material_lib as pbr_lib
 import env_paths
 
 
@@ -47,6 +51,8 @@ def _inputs_fingerprint(cfg: dict, base_dir: str) -> str:
     payload = {
         "inputs": cfg.get("inputs", []),
         "text3d": cfg.get("text3d", []),
+        "blender_script": cfg.get("blender_script"),
+        "script_args": cfg.get("script_args"),
     }
     h.update(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8"))
     for inp in cfg.get("inputs", []):
@@ -54,7 +60,103 @@ def _inputs_fingerprint(cfg: dict, base_dir: str) -> str:
         if os.path.exists(fp):
             st = os.stat(fp)
             h.update(f"{fp}:{st.st_size}:{int(st.st_mtime)}".encode("utf-8"))
+    if cfg.get("blender_script"):
+        sp = _resolve(base_dir, cfg["blender_script"])
+        if os.path.exists(sp):
+            h.update(open(sp, "rb").read())
     return h.hexdigest()
+
+
+def make_pbr_material(name: str, preset: str, *, base_hex: str | None = None,
+                      res: int = 512, normal_scale: float = 1.0,
+                      metallic: float | None = None, roughness: float | None = None,
+                      coat_weight: float | None = None, coat_roughness: float | None = None,
+                      sheen_weight: float | None = None, emission_hex: str | None = None,
+                      emission_strength: float | None = None, transmission: float | None = None,
+                      ior: float | None = None, cache_dir: str | None = None):
+    """Build a crisp glTF-native Principled BSDF material backed by seamless procedural PBR maps."""
+    key = str(preset or "").strip().lower()
+    m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
+    if getattr(m, "node_tree", None) is None:
+        m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs[0], out.inputs["Surface"])
+
+    if key == "gem_ruby":
+        col = kit.hex_lin(base_hex or "#a80d18")
+        bsdf.inputs["Base Color"].default_value = col
+        bsdf.inputs["Metallic"].default_value = 0.0
+        bsdf.inputs["Roughness"].default_value = 0.05 if roughness is None else float(roughness)
+        if "Transmission Weight" in bsdf.inputs:
+            bsdf.inputs["Transmission Weight"].default_value = 0.88 if transmission is None else float(transmission)
+        if "IOR" in bsdf.inputs:
+            bsdf.inputs["IOR"].default_value = 1.77 if ior is None else float(ior)
+        if "Emission Color" in bsdf.inputs:
+            bsdf.inputs["Emission Color"].default_value = kit.hex_lin(emission_hex or "#c41522")
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = 0.25 if emission_strength is None else float(emission_strength)
+        m.diffuse_color = col
+        m.metallic = 0.0
+        m.roughness = 0.05
+        return m
+
+    if key not in pbr_lib.PRESETS:
+        raise ValueError(f"Unknown pbr_material_lib preset '{key}'")
+
+    cdir = cache_dir or os.path.join(tempfile.gettempdir(), "modeling_pbr_lib")
+    pset = pbr_lib.ensure_pbr_set(key, cdir, res=int(res), base_hex=base_hex)
+    hints = pset["hints"]
+
+    def _load_tex(path: str, cs: str):
+        im = bpy.data.images.load(path, check_existing=True)
+        try:
+            im.colorspace_settings.name = cs
+        except Exception:
+            pass
+        tx = nt.nodes.new("ShaderNodeTexImage")
+        tx.image = im
+        return tx
+
+    # Wire directly (no intermediate Mapping node!) so Blender glTF exporter keeps UV REPEAT cleanly!
+    nt.links.new(_load_tex(pset["albedo"], "sRGB").outputs["Color"], bsdf.inputs["Base Color"])
+    if metallic is not None:
+        bsdf.inputs["Metallic"].default_value = float(metallic)
+    else:
+        nt.links.new(_load_tex(pset["metallic"], "Non-Color").outputs["Color"], bsdf.inputs["Metallic"])
+    if roughness is not None:
+        bsdf.inputs["Roughness"].default_value = float(roughness)
+    else:
+        nt.links.new(_load_tex(pset["roughness"], "Non-Color").outputs["Color"], bsdf.inputs["Roughness"])
+    nm = nt.nodes.new("ShaderNodeNormalMap")
+    nm.inputs["Strength"].default_value = float(normal_scale)
+    nt.links.new(_load_tex(pset["normal"], "Non-Color").outputs["Color"], nm.inputs["Color"])
+    nt.links.new(nm.outputs["Normal"], bsdf.inputs["Normal"])
+
+    cw = coat_weight if coat_weight is not None else hints.get("coat_weight")
+    if cw is not None and "Coat Weight" in bsdf.inputs:
+        bsdf.inputs["Coat Weight"].default_value = float(cw)
+    cr = coat_roughness if coat_roughness is not None else hints.get("coat_roughness")
+    if cr is not None and "Coat Roughness" in bsdf.inputs:
+        bsdf.inputs["Coat Roughness"].default_value = float(cr)
+    sw = sheen_weight if sheen_weight is not None else hints.get("sheen_weight")
+    if sw is not None and "Sheen Weight" in bsdf.inputs:
+        bsdf.inputs["Sheen Weight"].default_value = float(sw)
+    if emission_hex and "Emission Color" in bsdf.inputs:
+        bsdf.inputs["Emission Color"].default_value = kit.hex_lin(emission_hex)
+    if emission_strength is not None and "Emission Strength" in bsdf.inputs:
+        bsdf.inputs["Emission Strength"].default_value = float(emission_strength)
+    if transmission is not None and "Transmission Weight" in bsdf.inputs:
+        bsdf.inputs["Transmission Weight"].default_value = float(transmission)
+    if ior is not None and "IOR" in bsdf.inputs:
+        bsdf.inputs["IOR"].default_value = float(ior)
+
+    m.diffuse_color = kit.hex_lin(base_hex or "#888c94")
+    m.metallic = float(metallic if metallic is not None else hints.get("metallic", 0.0))
+    m.roughness = float(roughness if roughness is not None else hints.get("roughness", 0.4))
+    return m
 
 
 def _weld_and_smooth(obj, angle_deg=38.0):
@@ -105,6 +207,27 @@ def _apply_material_dict(obj, mat_cfg: dict):
 
     preset = str(mat_cfg.get("preset", "") or "").strip().lower()
     raw_hex = mat_cfg.get("base_color_hex") or mat_cfg.get("color_hex")
+    if preset in pbr_lib.PRESETS or preset == "gem_ruby":
+        m = make_pbr_material(
+            mat_cfg.get("name", f"Mat_{preset}_{obj.name}"),
+            preset,
+            base_hex=raw_hex,
+            res=int(mat_cfg.get("tex_res", 512)),
+            normal_scale=float(mat_cfg.get("normal_scale", 1.0)),
+            metallic=(float(mat_cfg["metallic"]) if "metallic" in mat_cfg else None),
+            roughness=(float(mat_cfg["roughness"]) if "roughness" in mat_cfg else None),
+            coat_weight=(float(mat_cfg["coat_weight"]) if "coat_weight" in mat_cfg else None),
+            coat_roughness=(float(mat_cfg["coat_roughness"]) if "coat_roughness" in mat_cfg else None),
+            sheen_weight=(float(mat_cfg["sheen_weight"]) if "sheen_weight" in mat_cfg else None),
+            emission_hex=mat_cfg.get("emission_hex"),
+            emission_strength=(float(mat_cfg["emission_strength"]) if "emission_strength" in mat_cfg else None),
+            transmission=(float(mat_cfg["transmission"]) if "transmission" in mat_cfg else None),
+            ior=(float(mat_cfg["ior"]) if "ior" in mat_cfg else None),
+        )
+        obj.data.materials.clear()
+        obj.data.materials.append(m)
+        return
+
     preset_defaults = {
         "brushed_metal": ("#b8c0cc", 0.92, 0.26),
         "anodized": ("#3a4252", 0.85, 0.32),
@@ -251,8 +374,8 @@ def _apply_material_dict(obj, mat_cfg: dict):
         nt.links.new(vr.outputs["Distance"], mr.inputs["Value"])
         nt.links.new(mr.outputs["Result"], bsdf.inputs["Roughness"])
         bmp = nt.nodes.new("ShaderNodeBump")
-        bmp.inputs["Strength"].default_value = 0.18
-        bmp.inputs["Distance"].default_value = 0.008
+        bmp.inputs["Strength"].default_value = 0.06
+        bmp.inputs["Distance"].default_value = 0.003
         nt.links.new(vr.outputs["Distance"], bmp.inputs["Height"])
         nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
     elif preset == "stylized_toon":
@@ -505,7 +628,21 @@ def main():
             cache_hit = True
 
     if not cache_hit:
-        _import_stage1(cfg, base_dir)
+        if cfg.get("blender_script"):
+            bpy.ops.wm.read_factory_settings(use_empty=True)
+            sp = _resolve(base_dir, cfg["blender_script"])
+            ns = runpy.run_path(sp, run_name="blender_job_builder")
+            if callable(ns.get("build_scene")):
+                ns["build_scene"](
+                    cfg=cfg,
+                    base_dir=base_dir,
+                    script_args=cfg.get("script_args") or {},
+                    make_pbr_material=make_pbr_material,
+                    geom_kit=geom_kit,
+                    render_kit=kit,
+                )
+        else:
+            _import_stage1(cfg, base_dir)
         if stage1_path:
             bpy.ops.wm.save_as_mainfile(filepath=stage1_path)
             with open(sha_path, "w", encoding="utf-8") as f:
@@ -635,8 +772,14 @@ def main():
                 saved_bd.append((bo, bo.hide_render))
                 bo.hide_render = True
         scene.cycles.samples = int(rv.get("samples", samples))
+        focus_tokens = [str(x).lower() for x in (rv.get("focus_parts") or [])]
+        frame_objs = target_objs
+        if focus_tokens:
+            matched = [o for o in target_objs if any(tok in o.name.lower() for tok in focus_tokens)]
+            if matched:
+                frame_objs = matched
         kit.auto_frame_camera(
-            scene, target_objs, name="Runner_Cam",
+            scene, frame_objs, name="Runner_Cam",
             azimuth_deg=az_deg,
             elevation_deg=el_deg,
             lens_mm=lens_mm,
@@ -708,11 +851,16 @@ def main():
         gcfg = exports_cfg["glb"]
         out_glb = _resolve(base_dir, gcfg["out"])
         os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
-        ao_mode = gcfg.get("ao_mode", "fast")
+        ao_mode = gcfg.get("ao_mode", "tiled")
         ao_domain = gcfg.get("ao_domain", cfg.get("ao_domain", "CORNER"))
         if ao_mode == "full":
             atlas_dir = os.path.splitext(out_glb)[0] + "_atlas"
             exp_objs = glb_kit.bake_joined_atlas(scene, target_objs, atlas_dir, res=int(gcfg.get("atlas_res", 2048)), samples=4)
+            vc_mode = None
+        elif ao_mode == "tiled":
+            for m in mats:
+                glb_kit.make_gltf_safe_direct(m, multiply_vcolor=False)
+            exp_objs = target_objs
             vc_mode = None
         elif ao_mode == "fast":
             hero_ao_objs = glb_kit.bake_selective_vertex_ao(scene, target_objs, samples=4, ao_domain=ao_domain)
@@ -739,6 +887,23 @@ def main():
         bpy.ops.export_scene.gltf(**kw)
         glb_kit.assert_glb_colors(out_glb)
         exported["glb"] = out_glb
+
+        if exports_cfg.get("html"):
+            hcfg = exports_cfg["html"] if isinstance(exports_cfg["html"], dict) else {}
+            out_html = _resolve(base_dir, hcfg.get("out") or (os.path.splitext(out_glb)[0] + "_preview.html"))
+            import glb_live_preview as _glp
+            ref_specs = [f"{os.path.splitext(os.path.basename(rp))[0]}={rp}" for rp in rendered] if hcfg.get("include_refs", True) else []
+            preset = hcfg.get("preset") or cfg.get("art_direction", "luxury_dark")
+            if preset not in _glp.VALID_PRESETS:
+                preset = "luxury_dark"
+            b_info = _glp.bundle_standalone_html(
+                out_glb, out_html,
+                title=str(hcfg.get("title") or cfg.get("name", "3D 模型预览")),
+                preset=preset,
+                refs=ref_specs,
+                embed_refs=bool(hcfg.get("include_refs", True)),
+            )
+            exported["html"] = b_info["html"]
 
     export_sec = round(time.perf_counter() - t3, 2)
     summary = {

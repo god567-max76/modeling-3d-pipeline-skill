@@ -135,8 +135,25 @@ def ensure_box_uvs(obj, tile=3.0):
     return True
 
 
+def _find_upstream_tex_image(sock, max_depth: int = 4):
+    """Recursively recover underlying TEX_IMAGE socket even after Cycles AO/roughness realism pass."""
+    if sock is None or not sock.is_linked or max_depth <= 0:
+        return None
+    node = sock.links[0].from_node
+    if node.type == "TEX_IMAGE" and node.image is not None:
+        return sock.links[0].from_socket
+    if node.type == "MIX" and node.data_type == "RGBA":
+        return _find_upstream_tex_image(node.inputs[6], max_depth - 1) or _find_upstream_tex_image(node.inputs[7], max_depth - 1)
+    if node.type in ("MATH", "MAP_RANGE", "HUE_SAT", "BRIGHTCONTRAST"):
+        for inp in node.inputs:
+            hit = _find_upstream_tex_image(inp, max_depth - 1)
+            if hit is not None:
+                return hit
+    return None
+
+
 def make_gltf_safe_direct(mat, multiply_vcolor=False):
-    """Ensure Principled BSDF exports valid baseColorFactor/baseColorTexture without dropping color."""
+    """Ensure Principled BSDF exports crisp glTF PBR textures + factors without destroying tiled maps."""
     if not mat or not mat.use_nodes:
         return
     nt = mat.node_tree
@@ -144,26 +161,48 @@ def make_gltf_safe_direct(mat, multiply_vcolor=False):
     if not bsdf:
         return
     bc = bsdf.inputs["Base Color"]
-    # Check whether Base Color is already fed directly by a TexImage (glTF native)
-    direct_tex = bc.is_linked and bc.links[0].from_node.type == "TEX_IMAGE"
+    tex_bc = _find_upstream_tex_image(bc)
     base_rgba = tuple(bc.default_value) if not bc.is_linked else sample_socket_color(bc, tuple(mat.diffuse_color))
-    if not direct_tex:
+    if tex_bc is not None:
+        if not (bc.is_linked and bc.links[0].from_socket == tex_bc):
+            for l in list(bc.links):
+                nt.links.remove(l)
+            nt.links.new(tex_bc, bc)
+        direct_tex = True
+    else:
         for l in list(bc.links):
             nt.links.remove(l)
         bc.default_value = base_rgba
-    if not bsdf.inputs["Metallic"].is_linked:
-        pass
-    else:
-        val = sample_socket_float(bsdf.inputs["Metallic"], mat.metallic)
-        if bsdf.inputs["Metallic"].links[0].from_node.type != "TEX_IMAGE":
-            for l in list(bsdf.inputs["Metallic"].links):
+        direct_tex = False
+
+    met_in = bsdf.inputs["Metallic"]
+    if met_in.is_linked:
+        tex_m = _find_upstream_tex_image(met_in)
+        if tex_m is not None:
+            if met_in.links[0].from_socket != tex_m:
+                for l in list(met_in.links):
+                    nt.links.remove(l)
+                nt.links.new(tex_m, met_in)
+        else:
+            val = sample_socket_float(met_in, mat.metallic)
+            for l in list(met_in.links):
                 nt.links.remove(l)
-            bsdf.inputs["Metallic"].default_value = val
-    if bsdf.inputs["Roughness"].is_linked and bsdf.inputs["Roughness"].links[0].from_node.type != "TEX_IMAGE":
-        val = sample_socket_float(bsdf.inputs["Roughness"], mat.roughness)
-        for l in list(bsdf.inputs["Roughness"].links):
-            nt.links.remove(l)
-        bsdf.inputs["Roughness"].default_value = val
+            met_in.default_value = val
+
+    rgh_in = bsdf.inputs["Roughness"]
+    if rgh_in.is_linked:
+        tex_r = _find_upstream_tex_image(rgh_in)
+        if tex_r is not None:
+            if rgh_in.links[0].from_socket != tex_r:
+                for l in list(rgh_in.links):
+                    nt.links.remove(l)
+                nt.links.new(tex_r, rgh_in)
+        else:
+            val = sample_socket_float(rgh_in, mat.roughness)
+            for l in list(rgh_in.links):
+                nt.links.remove(l)
+            rgh_in.default_value = val
+
     tw = bsdf.inputs.get("Transmission Weight")
     if tw is not None and tw.is_linked and tw.links[0].from_node.type != "TEX_IMAGE":
         val = sample_socket_float(tw, 0.0)
@@ -171,7 +210,7 @@ def make_gltf_safe_direct(mat, multiply_vcolor=False):
             nt.links.remove(l)
         tw.default_value = val
 
-    # Drop procedural-only Normal chains (keep TEX_IMAGE -> NORMAL_MAP!)
+    # Preserve glTF-native TEX_IMAGE -> NORMAL_MAP chains (strip Cycles-only Bevel/Bump)
     nrm = bsdf.inputs["Normal"]
     if nrm.is_linked:
         src = nrm.links[0].from_node
@@ -578,7 +617,7 @@ def parse_cli():
     p.add_argument("--blend", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--collection", default=None)
-    p.add_argument("--ao-mode", default="fast", choices=["off", "fast", "full"])
+    p.add_argument("--ao-mode", default="fast", choices=["off", "fast", "tiled", "full"])
     p.add_argument("--ao-domain", default="CORNER", choices=["CORNER", "POINT"])
     p.add_argument("--atlas-res", type=int, default=2048)
     p.add_argument("--fix-viewport", action="store_true")
@@ -622,13 +661,19 @@ def main():
         atlas_dir = os.path.splitext(args.out)[0] + "_atlas"
         export_objs = bake_joined_atlas(scene, objs, atlas_dir, res=args.atlas_res, samples=4)
         vc_mode = None
-    elif args.ao_mode == "fast":
-        hero_ao_objs = bake_selective_vertex_ao(scene, objs, samples=4, ao_domain=args.ao_domain)
-        hero_ao_mats = {sl.material for o in hero_ao_objs for sl in o.material_slots if sl.material}
-        for m in mats:
-            make_gltf_safe_direct(m, multiply_vcolor=(m in hero_ao_mats))
-        export_objs = objs
-        vc_mode = get_best_vcolor_mode()
+    elif args.ao_mode in ("fast", "tiled"):
+        if args.ao_mode == "tiled":
+            for m in mats:
+                make_gltf_safe_direct(m, multiply_vcolor=False)
+            export_objs = objs
+            vc_mode = None
+        else:
+            hero_ao_objs = bake_selective_vertex_ao(scene, objs, samples=4, ao_domain=args.ao_domain)
+            hero_ao_mats = {sl.material for o in hero_ao_objs for sl in o.material_slots if sl.material}
+            for m in mats:
+                make_gltf_safe_direct(m, multiply_vcolor=(m in hero_ao_mats))
+            export_objs = objs
+            vc_mode = get_best_vcolor_mode()
     else:
         for m in mats:
             make_gltf_safe_direct(m, multiply_vcolor=False)

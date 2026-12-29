@@ -1306,10 +1306,13 @@ def cmd_sheet(opts) -> int:
         cols, rows = 3, 3
 
     total_w = int(opts.size)
-    total_h = int(opts.size) if rows == cols else int(round(opts.size * rows / cols))
+    # Match cell aspect ratio to first input image (zero wasted black letterbox bars!)
+    first_img = read_png(inputs[0])
+    ih0, iw0 = first_img.shape[:2]
+    cell_aspect = max(0.45, min(2.4, float(ih0) / max(1.0, float(iw0))))
     sep = 8
     cell_w = (total_w - sep * (cols + 1)) // cols
-    cell_h = (total_h - sep * (rows + 1)) // rows
+    cell_h = max(64, int(round(cell_w * cell_aspect)))
     out_w = cell_w * cols + sep * (cols + 1)
     out_h = cell_h * rows + sep * (rows + 1)
 
@@ -1320,7 +1323,7 @@ def cmd_sheet(opts) -> int:
     for idx, ipath in enumerate(inputs):
         r = idx // cols
         c = idx % cols
-        img = read_png(ipath)
+        img = first_img if idx == 0 else read_png(ipath)
         cell = resize_rgb_letterbox(img, cell_w, cell_h, bg=BG_RGB)
         if idx < len(labels):
             lbl = labels[idx]

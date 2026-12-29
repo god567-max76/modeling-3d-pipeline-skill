@@ -119,16 +119,16 @@ ART_DIRECTIONS = {
     },
     "luxury_dark": {
         "preset": "studio_cyclorama",
-        "bg_hex": "#0f131b",
-        "bg_strength": 0.36,
-        "floor_hex": "#161b25",
-        "floor_roughness": 0.38,
-        "key_hex": "#ffe4be", "key_e": 265, "key_spread": 68,
-        "rim_hex": "#99c4ff", "rim_e": 310, "rim_spread": 56,
-        "fill_hex": "#9eb5d8", "fill_e": 68, "fill_spread": 110,
-        "top_hex": "#f9ecd6", "top_e": 100, "top_spread": 84,
+        "bg_hex": "#0b0e15",
+        "bg_strength": 0.48,
+        "floor_hex": "#07090d",
+        "floor_roughness": 0.98,
+        "key_hex": "#ffe4bf", "key_e": 185, "key_spread": 68,
+        "rim_hex": "#cfe0ff", "rim_e": 175, "rim_spread": 58,
+        "fill_hex": "#a8b8d0", "fill_e": 36, "fill_spread": 108,
+        "top_hex": "#f7ecda", "top_e": 42, "top_spread": 80,
         "look": "AgX - Punchy",
-        "exposure_bias": 0.85,
+        "exposure_bias": 0.14,
         "lens": 90.0, "elevation": 12.0, "azimuth": 34.0, "margin": 1.42,
         "realism": "lived_in",
     },
@@ -213,7 +213,23 @@ def _reset_kit_lights_and_world(scene, bg_hex, bg_strength):
     bg = wnt.nodes.new("ShaderNodeBackground")
     w_out = wnt.nodes.new("ShaderNodeOutputWorld")
     wnt.links.new(bg.outputs["Background"], w_out.inputs["Surface"])
-    bg.inputs["Color"].default_value = hex_lin(bg_hex)
+    base_lin = hex_lin(bg_hex)
+    # Soft vertical gradient dome (prevents pitch-black horizon band behind lit floor)
+    tc = wnt.nodes.new("ShaderNodeTexCoord")
+    sep = wnt.nodes.new("ShaderNodeSeparateXYZ")
+    mr = wnt.nodes.new("ShaderNodeMapRange")
+    mr.clamp = True
+    mr.inputs[1].default_value = -0.15
+    mr.inputs[2].default_value = 0.65
+    mx = wnt.nodes.new("ShaderNodeMix")
+    mx.data_type = "RGBA"
+    mx.blend_type = "MIX"
+    mx.inputs[6].default_value = (min(1.0, base_lin[0] * 1.45 + 0.008), min(1.0, base_lin[1] * 1.45 + 0.010), min(1.0, base_lin[2] * 1.50 + 0.014), 1.0)
+    mx.inputs[7].default_value = (base_lin[0] * 0.68, base_lin[1] * 0.72, base_lin[2] * 0.80, 1.0)
+    wnt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
+    wnt.links.new(sep.outputs["Z"], mr.inputs["Value"])
+    wnt.links.new(mr.outputs["Result"], mx.inputs[0])
+    wnt.links.new(mx.outputs[2], bg.inputs["Color"])
     bg.inputs["Strength"].default_value = float(bg_strength)
     return old_col, wnt, bg
 
@@ -241,11 +257,12 @@ def _bind_hdri_and_floor(scene, light_col, wnt, bg, center, mn, radius, *,
             print("HDRI_BIND_WARN:", exc)
 
     if add_backdrop and bpy.data.objects.get("Kit_Floor") is None:
+        fl_r = radius * min(22.0, float(floor_radius_mult) * 0.28)
         bm = bmesh.new()
         bmesh.ops.create_cone(
             bm, cap_ends=True, segments=64,
-            radius1=radius * float(floor_radius_mult),
-            radius2=radius * float(floor_radius_mult),
+            radius1=fl_r,
+            radius2=fl_r,
             depth=max(0.002, radius * 0.02),
             matrix=Matrix.Translation((center.x, center.y, mn.z - max(0.001, radius * 0.01))),
         )
@@ -258,11 +275,38 @@ def _bind_hdri_and_floor(scene, light_col, wnt, bg, center, mn, radius, *,
         m = bpy.data.materials.new("Kit_Floor_Mat")
         if getattr(m, "node_tree", None) is None:
             m.use_nodes = True
-        bsdf = next(n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+        nt = m.node_tree
+        nt.nodes.clear()
+        out_n = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
         bsdf.inputs["Base Color"].default_value = hex_lin(floor_hex)
-        bsdf.inputs["Roughness"].default_value = float(floor_roughness)
+        bsdf.inputs["Roughness"].default_value = max(0.32, float(floor_roughness))
         if "Specular IOR Level" in bsdf.inputs:
-            bsdf.inputs["Specular IOR Level"].default_value = float(floor_spec)
+            bsdf.inputs["Specular IOR Level"].default_value = max(0.0, min(0.12, float(floor_spec)))
+        if shadow_catcher:
+            nt.links.new(bsdf.outputs["BSDF"], out_n.inputs["Surface"])
+        else:
+            # Smooth Gaussian-like radial alpha falloff so floor melts invisibly into dome!
+            tc = nt.nodes.new("ShaderNodeTexCoord")
+            mp = nt.nodes.new("ShaderNodeMapping")
+            mp.inputs["Location"].default_value = (-center.x / max(1e-4, fl_r * 0.48), -center.y / max(1e-4, fl_r * 0.48), 0.0)
+            mp.inputs["Scale"].default_value = (1.0 / max(1e-4, fl_r * 0.48), 1.0 / max(1e-4, fl_r * 0.48), 0.0)
+            grad = nt.nodes.new("ShaderNodeTexGradient")
+            grad.gradient_type = "QUADRATIC_SPHERE"
+            cr = nt.nodes.new("ShaderNodeValToRGB")
+            cr.color_ramp.elements[0].position = 0.05
+            cr.color_ramp.elements[0].color = (0.0, 0.0, 0.0, 1.0)
+            cr.color_ramp.elements[1].position = 0.78
+            cr.color_ramp.elements[1].color = (1.0, 1.0, 1.0, 1.0)
+            trans = nt.nodes.new("ShaderNodeBsdfTransparent")
+            mx_s = nt.nodes.new("ShaderNodeMixShader")
+            nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+            nt.links.new(mp.outputs["Vector"], grad.inputs["Vector"])
+            nt.links.new(grad.outputs["Fac"], cr.inputs["Fac"])
+            nt.links.new(cr.outputs["Color"], mx_s.inputs["Fac"])
+            nt.links.new(trans.outputs["BSDF"], mx_s.inputs[1])
+            nt.links.new(bsdf.outputs["BSDF"], mx_s.inputs[2])
+            nt.links.new(mx_s.outputs["Shader"], out_n.inputs["Surface"])
         m.diffuse_color = hex_lin(floor_hex)
         fl.data.materials.append(m)
 
@@ -298,7 +342,7 @@ def apply_art_direction(scene, target_objs, style_key, add_backdrop=True, shadow
         scene, old_col, wnt, bg, center, mn, radius,
         hdri_path=hdri_path, hdri_strength=hdri_strength, hdri_rot_deg=hdri_rot_deg,
         hdri_light_scale=0.55, add_backdrop=add_backdrop, shadow_catcher=shadow_catcher,
-        floor_hex=ad["floor_hex"], floor_roughness=ad["floor_roughness"], floor_spec=0.28,
+        floor_hex=ad["floor_hex"], floor_roughness=ad["floor_roughness"], floor_spec=(0.0 if key in ("luxury_dark", "museum_gallery") else 0.06),
         floor_radius_mult=85.0,
     )
 
@@ -566,10 +610,18 @@ def apply_realism_pass(mat, mode="clean", obj_radius=0.5):
     bevel_r = max(0.0006, min(0.012, float(obj_radius) * (0.008 if is_weath else 0.005)))
     ao_dist = max(0.02, min(0.5, float(obj_radius) * 0.22))
 
-    # 1. AO crevice darkening (and subtle edge wear for weathered)
+    # 1. AO crevice darkening (never overwrite texture albedo with chalky gray edge dust!)
     bc_in = bsdf.inputs["Base Color"]
-    orig_bc_col = tuple(bc_in.default_value)
     orig_bc_src = bc_in.links[0].from_socket if bc_in.is_linked else None
+    has_img_tex = (orig_bc_src is not None and orig_bc_src.node.type == "TEX_IMAGE")
+    is_metal = (not bsdf.inputs["Metallic"].is_linked) and (bsdf.inputs["Metallic"].default_value > 0.5)
+    # Sample true representative color instead of hidden unlinked default gray
+    rep_col = tuple(mat.diffuse_color) if (orig_bc_src is not None and tuple(bc_in.default_value[:3]) == (0.8, 0.8, 0.8)) else tuple(bc_in.default_value)
+    if has_img_tex:
+        ao_fac *= 0.65
+        wear_fac = 0.0
+    elif is_metal:
+        wear_fac *= 0.45
     for lk in list(bc_in.links):
         nt.links.remove(lk)
 
@@ -583,16 +635,16 @@ def apply_realism_pass(mat, mode="clean", obj_radius=0.5):
     if orig_bc_src is not None:
         nt.links.new(orig_bc_src, ao_mix.inputs[6])
     else:
-        ao_mix.inputs[6].default_value = orig_bc_col
+        ao_mix.inputs[6].default_value = rep_col
     nt.links.new(ao.outputs["Color"], ao_mix.inputs[7])
     cur_col_out = ao_mix.outputs[2]
 
-    if is_weath or wear_fac > 0.05:
+    if wear_fac > 0.05:
         geom = nt.nodes.new("ShaderNodeNewGeometry")
         mr_p = nt.nodes.new("ShaderNodeMapRange")
         mr_p.clamp = True
-        mr_p.inputs[1].default_value = 0.50
-        mr_p.inputs[2].default_value = 0.59
+        mr_p.inputs[1].default_value = 0.51
+        mr_p.inputs[2].default_value = 0.60
         mr_p.inputs[3].default_value = 0.0
         mr_p.inputs[4].default_value = wear_fac
         nt.links.new(geom.outputs["Pointiness"], mr_p.inputs["Value"])
@@ -602,43 +654,44 @@ def apply_realism_pass(mat, mode="clean", obj_radius=0.5):
         nt.links.new(mr_p.outputs["Result"], wm.inputs[0])
         nt.links.new(cur_col_out, wm.inputs[6])
         wm.inputs[7].default_value = (
-            min(1.0, orig_bc_col[0] * 1.35 + 0.08),
-            min(1.0, orig_bc_col[1] * 1.32 + 0.07),
-            min(1.0, orig_bc_col[2] * 1.28 + 0.06),
+            min(1.0, rep_col[0] * 1.28 + 0.04),
+            min(1.0, rep_col[1] * 1.25 + 0.03),
+            min(1.0, rep_col[2] * 1.22 + 0.02),
             1.0,
         )
         cur_col_out = wm.outputs[2]
 
     nt.links.new(cur_col_out, bc_in)
 
-    # 2. Micro-roughness breakup (fingerprints / soft wear haze)
+    # 2. Micro-roughness breakup (skip when tiled PBR roughness map is already linked!)
     r_in = bsdf.inputs["Roughness"]
     orig_r_val = float(r_in.default_value)
     orig_r_src = r_in.links[0].from_socket if r_in.is_linked else None
-    for lk in list(r_in.links):
-        nt.links.remove(lk)
-    tc = nt.nodes.new("ShaderNodeTexCoord")
-    ns = nt.nodes.new("ShaderNodeTexNoise")
-    ns.inputs["Scale"].default_value = 26.0 / max(0.15, float(obj_radius))
-    ns.inputs["Detail"].default_value = 6.0 if is_weath else 4.0
-    ns.inputs["Roughness"].default_value = 0.6
-    nt.links.new(tc.outputs["Object"], ns.inputs["Vector"])
-    rm = nt.nodes.new("ShaderNodeMapRange")
-    rm.clamp = False
-    rm.inputs[1].default_value = 0.25
-    rm.inputs[2].default_value = 0.75
-    rm.inputs[3].default_value = -rgh_amp
-    rm.inputs[4].default_value = rgh_amp
-    nt.links.new(ns.outputs["Fac"], rm.inputs["Value"])
-    m_add = nt.nodes.new("ShaderNodeMath")
-    m_add.operation = "ADD"
-    m_add.use_clamp = True
-    if orig_r_src is not None:
-        nt.links.new(orig_r_src, m_add.inputs[0])
-    else:
-        m_add.inputs[0].default_value = orig_r_val
-    nt.links.new(rm.outputs["Result"], m_add.inputs[1])
-    nt.links.new(m_add.outputs["Value"], r_in)
+    if not (orig_r_src is not None and orig_r_src.node.type == "TEX_IMAGE"):
+        for lk in list(r_in.links):
+            nt.links.remove(lk)
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+        ns = nt.nodes.new("ShaderNodeTexNoise")
+        ns.inputs["Scale"].default_value = 26.0 / max(0.15, float(obj_radius))
+        ns.inputs["Detail"].default_value = 6.0 if is_weath else 4.0
+        ns.inputs["Roughness"].default_value = 0.6
+        nt.links.new(tc.outputs["Object"], ns.inputs["Vector"])
+        rm = nt.nodes.new("ShaderNodeMapRange")
+        rm.clamp = False
+        rm.inputs[1].default_value = 0.25
+        rm.inputs[2].default_value = 0.75
+        rm.inputs[3].default_value = -rgh_amp
+        rm.inputs[4].default_value = rgh_amp
+        nt.links.new(ns.outputs["Fac"], rm.inputs["Value"])
+        m_add = nt.nodes.new("ShaderNodeMath")
+        m_add.operation = "ADD"
+        m_add.use_clamp = True
+        if orig_r_src is not None:
+            nt.links.new(orig_r_src, m_add.inputs[0])
+        else:
+            m_add.inputs[0].default_value = orig_r_val
+        nt.links.new(rm.outputs["Result"], m_add.inputs[1])
+        nt.links.new(m_add.outputs["Value"], r_in)
 
     # 3. Cycles Bevel Shader for subtle micro-edge specular catches
     n_in = bsdf.inputs["Normal"]

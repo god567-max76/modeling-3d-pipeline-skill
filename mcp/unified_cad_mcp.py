@@ -1962,16 +1962,99 @@ def cad_preview(
     lan: bool = True,
     stop: bool = False,
     open_browser: bool = True,
+    title: str | None = None,
+    preset: str | None = None,
+    refs: list[str] | None = None,
 ) -> dict[str, Any]:
-    """One-call live interactive 3D preview (writes BOM-free .pipe if script given, returns browser + phone URL)."""
+    """One-call live interactive 3D preview (.glb/.gltf -> WebGL2 PBR viewer; .pipe -> bob-live)."""
     full = str(Path(path).resolve())
+    low = full.lower()
     if stop:
         with _PREVIEWS_LOCK:
             closed = _close_preview(full)
         return {"ok": True, "status": "closed" if closed else "not_open"}
 
-    if not full.lower().endswith(".pipe"):
-        raise ValueError("path must be a .pipe file")
+    is_glb = low.endswith((".glb", ".gltf"))
+    if not is_glb and not low.endswith(".pipe"):
+        raise ValueError("path must be a .glb/.gltf (PBR photoreal) or .pipe (CAD concept) file")
+
+    def _fix_lan_url(raw_lan: str | None) -> str | None:
+        if not raw_lan or not lan:
+            return raw_lan
+        u = urlsplit(raw_lan)
+        host = u.hostname or ""
+        if host.startswith(("198.18.", "198.19.", "100.", "169.254.", "127.")):
+            try:
+                if str(SKILL_SCRIPTS_DIR) not in sys.path:
+                    sys.path.insert(0, str(SKILL_SCRIPTS_DIR))
+                glp = importlib.import_module("glb_live_preview")
+                real_ip = glp.detect_lan_ip()
+                if real_ip:
+                    port_s = f":{u.port}" if u.port else ""
+                    q_s = f"?{u.query}" if u.query else ""
+                    return f"{u.scheme}://{real_ip}{port_s}{u.path}{q_s}"
+            except Exception:
+                pass
+        return raw_lan
+
+    if is_glb:
+        glb_srv = SKILL_SCRIPTS_DIR / "glb_live_preview.py"
+        if not glb_srv.is_file():
+            return {"ok": False, "error": f"glb_live_preview.py not found: {glb_srv}", "path": full}
+        if not Path(full).is_file():
+            raise FileNotFoundError(f"GLB file not found: {full}")
+        cwd = str(Path(full).parent)
+        with _PREVIEWS_LOCK:
+            item = _PREVIEWS.get(full)
+            if item and item[0].poll() is not None:
+                _close_preview(full)
+                item = None
+            if item is None:
+                argv = [sys.executable, str(glb_srv), full, "--json"]
+                if title:
+                    argv += ["--title", str(title)]
+                if preset in ("luxury_dark", "museum_gallery", "apple_minimal"):
+                    argv += ["--preset", preset]
+                for rp in (refs or []):
+                    argv += ["--ref", str(rp)]
+                if lan:
+                    argv.append("--lan")
+                if not open_browser:
+                    argv.append("--no-open")
+                proc = subprocess.Popen(
+                    argv,
+                    cwd=cwd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    creationflags=_NO_WINDOW,
+                )
+                line = proc.stdout.readline().decode("utf-8", "replace").strip() if proc.stdout else ""
+                try:
+                    info = json.loads(line) if line else None
+                except Exception:
+                    info = None
+                if not isinstance(info, dict) or not info.get("url"):
+                    _terminate_proc(proc)
+                    err_txt = ""
+                    if proc.stderr:
+                        try:
+                            err_txt = proc.stderr.read().decode("utf-8", "replace").strip()
+                        except Exception:
+                            pass
+                    return {"ok": False, "error": err_txt or line or "glb_live_preview failed", "path": full}
+                _PREVIEWS[full] = (proc, info)
+            else:
+                info = item[1]
+        return {
+            "ok": True,
+            "engine": "glb_webgl2_pbr",
+            "url": info.get("url"),
+            "lan_url": _fix_lan_url(info.get("lan")),
+            "path": full,
+            "refs": info.get("refs", 0),
+        }
+
     if not BOB_LIVE_PY.is_file():
         return {"ok": False, "error": f"bob-live.py not found ({BOB_LIVE_PY}); set BOB_LIVE_PY or install bob for live browser preview", "path": full}
 
@@ -2044,21 +2127,23 @@ def cad_preview(
             pass
         time.sleep(0.2)
 
+    fixed_lan = _fix_lan_url(info.get("lan"))
     if state.get("status") == "error":
         return {
             "ok": False,
             "error": state.get("error"),
             "url": info.get("url"),
-            "lan_url": info.get("lan"),
+            "lan_url": fixed_lan,
             "path": full,
             "state": state,
         }
 
     return {
         "ok": True,
+        "engine": "bob_live_cad",
         "already_open": bool(info.get("already_open", False)),
         "url": info.get("url"),
-        "lan_url": info.get("lan"),
+        "lan_url": fixed_lan,
         "path": full,
         "state": state,
     }

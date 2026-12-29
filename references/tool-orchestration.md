@@ -8,7 +8,7 @@
 | **`unified-cad` → `cad_audit`** | `manifold3d` + `trimesh` + `fast_simplification` | **任意路径**（无 `sculta-models\` 限制）水密检测/修复/减面/**成对干涉检查**（**15.6 ms**）+ `instances`（`rotate_deg`/`offset`）装配定位 + `.glb`/`.gltf` Y-up→Z-up 自动归一化 + 导出 3MF/STL/OBJ | — |
 | **`unified-cad` → `cad_drawing`** | `manifold3d` `slice()` + `ezdxf` + `plate_drawing` | 多平面 SVG/DXF 剖面（**6.4 ms**）+ A3 PDF/DXF/CSV 平板工程图（**488 ms**） | — |
 | **`unified-cad` → `cad_motion`** | `slider_crank` / `four_bar` / `cam` / `planetary_motion` / `assembly_motion` | 精确运动学 CSV/视频（**3.0 ms**）；`assembly_motion`（`samples >= 2`）写盘返回 JSON 安全的 `report` + `csv_path` + `diagnostic_png` | — |
-| **`unified-cad` → `cad_preview`** | `bob-live.py` | 1 步写无 BOM `.pipe` + 校验 + 返回电脑/手机可点击 3D 预览链接（**0.58 s**）；支持 `open_browser=False`（自动化无弹窗）、`status=="error"` 自动标 `ok=False` 与 `atexit` 子进程清理 | — |
+| **`unified-cad` → `cad_preview`** | `.glb`/`.gltf` → **`glb_live_preview.py`**；`.pipe` → `bob-live.py` | **自动分流**：写实 `.glb` 走零依赖离线 WebGL2 PBR（支持法线/ORM/clearcoat/sheen/透射 + 条形柔光箱反射 + `Cycles` 原图切换 + 自动剔除 `198.18.*` 代理虚拟网卡）；`.pipe` 概念白模走 `bob-live` | — |
 | **`Blender 4.2+/5.x`** | Cycles GPU（OPTIX/CUDA/HIP/Metal）+ `blender_batch_runner.py` | 写实光影、有机/手办/角色、**跨平台中文 3D 立体字**（自动字体查找）、H.264 **MP4**（`orbit`/`turntable`）、**FBX**（内嵌贴图）、烘焙全彩 PBR GLB、`.blend` | L0/L1 概念图/白模/晶体/户型草图 |
 
 > **关键修复与加速**：`unified-cad` 内置 `_LazyMod` + `_LazyToolMap`（可重入 `RLock`，冷导入 **`920 → 537 ms`**）延迟加载 `trimesh`/`ezdxf`；`_weld_vertices` 保留 `bob` 布尔零面积 T 型缝合面并在边界残留时触发微米级边界焊；自动加 `--scene`、去 UTF-8 BOM；Path B 仅在未声明 `units("mm")` 时缩放 `3MF`；进程内调用 `qa_gate.check_paths`（`.venv` 走 Pillow C 快径，1080p PNG **`1,111 → 74 ms`**，Blender 无 PIL 自动回退纯 NumPy）。
@@ -17,8 +17,10 @@
 - **Cycles 极速预算**：默认 `max_bounces=6`、`diffuse/glossy=3`、`transmission/transparent=6`、`volume=0`、关焦散、`sample_clamp_indirect=10`、`use_light_tree=True`；多视角（背景显隐一致时）与 MP4 帧间自动启用 `use_persistent_data=True`（进 S2 合模烘焙前强制关闭）；S2 `EMIT` 烘焙用 `max_bounces=1` 且自动跳过均一标量 `Metallic`/`Roughness` 空烘（`v4 medium` 冷跑 `13.73 → 8.12 s`，热缓存 `4.82 → 3.50 s`）。
 - **灯光预设 (`preset`) 与审美 (`art_direction`)**：`studio_cyclorama`、`studio_light`、`stylized_cel`、`daylight_interior`、`moonlit_chiaroscuro`；高光风格 `apple_minimal` / `luxury_dark` / `muji_warm` / `editorial_diagram` / `cyber_editorial` / `museum_gallery`（其中前两类与科幻风自动使用细长条形柔光箱拉出丝带高光）。
 - **背景与景深**：`transparent_bg: true`（RGBA 透明底 PNG，自动隐藏 `Kit_Floor`）、`shadow_catcher: true`（透明底保留地面投影）、`backdrop_names: [...]`（自定义背景网格名；默认仅识别 `kit_*` 与 `is_kit_backdrop`，绝不误删 `"floor"`/`"plane"`）、`fstop: 0.0`（默认关闭景深模糊，防止小件前后虚化；竖屏自动设 `sensor_fit="HORIZONTAL"` 不裁切）。
-- **材质预设 (`material.preset`)**：`brushed_metal`、`anodized`、`wood_grain`、`walnut`、`oak`、`ceramic`、`frosted_glass`、`hammered_iron`、`stylized_toon`；另支持标量键 `transmission`、`ior`、`coat_weight`、`coat_roughness`、`subsurface_weight`、`subsurface_radius`、`sheen_weight`、`emission_hex`、`emission_strength`。
-- **导出与质感升级**：`realism: "clean" | "lived_in" | "weathered"`（一键 Bevel Shader + AO 积灰 + Pointiness 磨边 + 微粗糙度打破塑料感，自动跳过玻璃/发光）；`hdri: { polyhaven_id: "studio_small_09", resolution: "1k", strength: 0.9, rot_deg: 0 }`（自动下载缓存 CC0 HDRI，离线优雅回退）；`material.texture_dir` + `tile_size_m`（自动挂接 CC0 贴图按物理尺寸 Box 映射）；`angle_pack: "six_view"`（一次输出前/后/左/右/俯斜/仰底 6 视角）；`exports.mp4.mode` 支持 `"orbit"` 与 `"turntable"`，奇偶分辨率自动对齐偶数且 `audio_codec="NONE"`；`exports.glb.ao_domain` 支持 `"CORNER"` 或 `"POINT"`。
+- **输入模式与几何库**：硬表面渲染优先由 `unified-cad` / `build123d` 导出后通过 `inputs[]` 导入（不手搓 `bmesh`）；`text3d[]` 处理中文立体字；`blender_script` 与 [blender_geom_kit.py](../scripts/blender_geom_kit.py) 仅用于轻量装配、通用放样/旋转体和展台，**严禁用于手搓雕塑**。
+- **材质预设 (`material.preset`)**：`pbr_material_lib.py` 内置 12 套零烘焙无缝 `512²`–`1024²` PBR 贴图（`mirror_edge`、`forged_steel`、`damascus_steel`、`dark_iron`、`aged_bronze`、`brushed_brass`、`lacquered_wood`、`walnut`、`oak`、`pebbled_leather`、`silk_tassel`、`marble_dark`）+ `gem_ruby`；保留兼容预设 `brushed_metal`、`anodized`、`wood_grain`、`ceramic`、`frosted_glass`、`hammered_iron`、`stylized_toon`。
+- **导出模式 (`exports.glb.ao_mode`)**：默认 **`"tiled"`**（保留多材质无缝贴图 + `clearcoat`/`sheen`/`transmission`，0 烘焙等待、高清晰度小体积）；可选 `"off"` / `"fast"` / `"full"`。
+- **相机局部聚焦**：`renders[].focus_parts: ["Dragon", "Blade"]` 按对象名自动框选 8 角点特写；`qa_gate.py sheet` 自动匹配输入长宽比，消除黑边浪费。
 
 ## 2. 切换触发器（极简 2 步决策）
 
